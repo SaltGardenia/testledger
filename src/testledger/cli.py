@@ -361,7 +361,14 @@ def analyze(
             console.print(f"[yellow]codeowners file not found: {co_path}; team grouping is off[/yellow]")
 
     ledger = build_ledger(
-        runs, cfg, churn=churn, fixes=fixes, ai_signals=ai_signals, codeowners=codeowners, now=now
+        runs,
+        cfg,
+        churn=churn,
+        fixes=fixes,
+        ai_signals=ai_signals,
+        codeowners=codeowners,
+        now=now,
+        repo_root=repo or None,
     )
     bundle = build_reports(ledger, cfg)
     if narrative:

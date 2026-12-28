@@ -44,9 +44,12 @@ HOLD        everything else, including insufficient data
 
 from __future__ import annotations
 
+import os
+import posixpath
 import re
 from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from statistics import median
 
 from testledger.config import Config
@@ -94,6 +97,55 @@ def classify_layer(test_id: str, file: str | None, cfg: Config) -> Layer:
         if any(matches(n) for n in needles):
             return layer
     return Layer.UNKNOWN
+
+
+def _path_key(path: str) -> str:
+    """A comparable path: '/' separators, and lowercased where the OS ignores case."""
+    return os.path.normcase(path.replace("\\", "/")).replace("\\", "/")
+
+
+def _churn_path(path: str, churn_keys: dict[str, str]) -> str | None:
+    """The churn key naming this path, or None.
+
+    An absolute path is matched by its longest suffix that is a known churn key, so a
+    report made in another checkout (``/home/ci/repo/test/a.js``) still finds the file.
+    """
+    exact = churn_keys.get(_path_key(path))
+    if exact is not None:
+        return exact
+    if not (path.startswith("/") or (len(path) > 2 and path[1] == ":" and path[2] == "/")):
+        return None
+    segments = path.split("/")
+    for i in range(len(segments)):
+        suffix = _path_key("/".join(segments[i:]))
+        if suffix in churn_keys:
+            return churn_keys[suffix]
+    return None
+
+
+def _report_file(path: str | None, churn_keys: dict[str, str], repo_root: str | Path | None) -> str | None:
+    """The repo-relative, '/' separated spelling of a report's file.
+
+    Mocha writes absolute paths and Cucumber on Windows writes backslashes; both used to
+    miss the churn lookup and book no maintenance. Paths under the repo root are made
+    relative, then an absolute path falls back to the longest churn key it ends with, which
+    also handles reports made on another machine. Anything else keeps its normalised
+    spelling instead of being guessed.
+    """
+    if not path:
+        return path
+    p = posixpath.normpath(path.replace("\\", "/").strip())
+    if p == ".":
+        return None
+    if repo_root is not None:
+        root = str(Path(repo_root).resolve()).replace("\\", "/").rstrip("/")
+        if root:
+            p_cmp, root_cmp = _path_key(p), _path_key(root)
+            if p_cmp == root_cmp:
+                return None
+            if p_cmp.startswith(root_cmp + "/"):
+                p = p[len(root) + 1 :]
+    return _churn_path(p, churn_keys) or p
 
 
 RunKey = tuple[str, str | None]
@@ -256,8 +308,10 @@ def build_ledger(
     ai_signals: dict[str, dict] | None = None,
     codeowners: CodeOwners | None = None,
     now: datetime | None = None,
+    repo_root: str | Path | None = None,
 ) -> Ledger:
     churn = churn or {}
+    churn_keys = {_path_key(key): key for key in churn}
     fixes = fixes or []
     ai_signals = ai_signals or {}
     now = now or datetime.now(tz=UTC)
@@ -273,14 +327,15 @@ def build_ledger(
 
     for r in runs:
         for res in r.results:
+            file = _report_file(res.file, churn_keys, repo_root)
             acc = accounts.get(res.test_id)
             if acc is None:
                 acc = TestAccount(
                     test_id=res.test_id,
                     name=res.name,
                     suite=res.suite,
-                    file=res.file,
-                    layer=classify_layer(res.test_id, res.file, cfg),
+                    file=file,
+                    layer=classify_layer(res.test_id, file, cfg),
                 )
                 accounts[res.test_id] = acc
             if res.outcome == Outcome.SKIPPED:
@@ -293,8 +348,8 @@ def build_ledger(
                 rerun_execs[res.test_id] += 1
             else:
                 first_attempt_s[res.test_id] += res.duration_s
-            if res.file:
-                file_members[res.file].add(res.test_id)
+            if file:
+                file_members[file].add(res.test_id)
 
     flakes = _detect_flakes(runs)
     rerun_minutes_by_test = _attribute_reruns(runs)
