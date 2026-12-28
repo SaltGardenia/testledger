@@ -117,6 +117,17 @@ def test_parse_cucumber_json(fixtures):
     assert all(r.duration_s > 0 for r in run.results)
 
 
+def test_cucumber_outline_rows_sharing_an_id_become_separate_tests(fixtures):
+    run = parse_cucumber_json(fixtures / "cucumber/outline.json")
+    assert [(r.test_id, r.outcome, r.duration_s) for r in run.results] == [
+        ("pricing;single-price", Outcome.PASSED, 1.0),
+        ("pricing;price-by-currency", Outcome.PASSED, 2.0),
+        ("pricing;price-by-currency#2", Outcome.FAILED, 3.0),
+        ("pricing;price-by-currency#3", Outcome.SKIPPED, 0.5),
+    ]
+    assert run.results[2].message == "expected 11"
+
+
 ALLURE = "allure/allure-results"
 T0 = 1790000000000  # epoch ms used by the fixture's start/stop times
 LOCKED = "com.acme.ui.LoginTest.locked_account"

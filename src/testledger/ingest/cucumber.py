@@ -2,11 +2,15 @@
 
 A scenario is one ``TestResult``; its outcome is the worst step outcome.
 Scenario Outline examples carry distinct ids so each example row is a test.
+cucumber-js gives every row of an outline the same id; the first row keeps it
+and later rows get a positional ``#2``, ``#3`` suffix so their histories stay
+apart without renaming the row that already had an account.
 """
 
 from __future__ import annotations
 
 import json
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -31,9 +35,11 @@ def parse_cucumber_json(
     for feature in features:
         feature_name = feature.get("name", p.stem)
         uri = feature.get("uri")
-        for element in feature.get("elements", []):
-            if element.get("type") == "background":
-                continue
+        elements = [e for e in feature.get("elements", []) if e.get("type") != "background"]
+        element_ids = [e.get("id") or f"{feature_name};{e.get('name')}" for e in elements]
+        repeats = Counter(element_ids)
+        seen: Counter[str] = Counter()
+        for element in elements:
             worst = "passed"
             duration_ns = 0
             msg = None
@@ -51,6 +57,10 @@ def parse_cucumber_json(
             else:
                 outcome = Outcome.PASSED
             scenario_id = element.get("id") or f"{feature_name};{element.get('name')}"
+            if repeats[scenario_id] > 1:
+                seen[scenario_id] += 1
+                if seen[scenario_id] > 1:
+                    scenario_id = f"{scenario_id}#{seen[scenario_id]}"
             tags = [t.get("name", "") for t in element.get("tags", [])]
             results.append(
                 TestResult(
