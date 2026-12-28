@@ -44,9 +44,12 @@ HOLD        everything else, including insufficient data
 
 from __future__ import annotations
 
+import os
+import posixpath
 import re
 from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from statistics import median
 
 from testledger.config import Config
@@ -94,6 +97,63 @@ def classify_layer(test_id: str, file: str | None, cfg: Config) -> Layer:
         if any(matches(n) for n in needles):
             return layer
     return Layer.UNKNOWN
+
+
+def _path_key(path: str) -> str:
+    """A comparable path: '/' separators, and lowercased where the OS ignores case."""
+    return os.path.normcase(path.replace("\\", "/")).replace("\\", "/")
+
+
+def _suffix_match(path: str, known: dict[str, str]) -> str | None:
+    """The known path that is the longest suffix of ``path``, or None.
+
+    Bare file names are not considered: ``index.js`` at the end of
+    ``/usr/lib/node_modules/foo/index.js`` says nothing about which ``index.js`` the
+    report meant, and guessing it would split that file's churn over unrelated tests.
+    """
+    segments = path.split("/")
+    for i in range(len(segments) - 1):
+        suffix = _path_key("/".join(segments[i:]))
+        if suffix in known:
+            return known[suffix]
+    return None
+
+
+def _report_file(
+    path: str | None,
+    tracked_keys: dict[str, str],
+    churn_keys: dict[str, str],
+    repo_root: str | Path | None,
+) -> str | None:
+    """The repo-relative, '/' separated spelling of a report's file.
+
+    Mocha writes absolute paths and Cucumber on Windows writes backslashes; both used to
+    miss the churn lookup and book no maintenance. Paths under the repo root are made
+    relative, then an absolute path resolves to the longest suffix git tracks, which also
+    handles reports made on another machine. The churn is looked up only for the file that
+    resolved, so a resolved file with no churn books nothing instead of falling back to a
+    shorter name that belongs to another file.
+    """
+    if not path:
+        return path
+    p = posixpath.normpath(path.replace("\\", "/").strip())
+    if p == ".":
+        return None
+    if repo_root is not None:
+        root = str(Path(repo_root).resolve()).replace("\\", "/").rstrip("/")
+        if root:
+            p_cmp, root_cmp = _path_key(p), _path_key(root)
+            if p_cmp == root_cmp:
+                return None
+            if p_cmp.startswith(root_cmp + "/"):
+                p = p[len(root) + 1 :]
+    key = _path_key(p)
+    file = tracked_keys.get(key)
+    if file is None and (p.startswith("/") or (len(p) > 2 and p[1] == ":" and p[2] == "/")):
+        file = _suffix_match(p, tracked_keys)
+    if file is None:
+        file = p
+    return churn_keys.get(_path_key(file), file)
 
 
 RunKey = tuple[str, str | None]
@@ -256,8 +316,14 @@ def build_ledger(
     ai_signals: dict[str, dict] | None = None,
     codeowners: CodeOwners | None = None,
     now: datetime | None = None,
+    repo_root: str | Path | None = None,
+    tracked_files: set[str] | None = None,
 ) -> Ledger:
     churn = churn or {}
+    churn_keys = {_path_key(key): key for key in churn}
+    # The tracked files decide which file a report path names; churn only decides what
+    # that file costs. Without a git scan, the files that have churn are what we know of.
+    tracked_keys = {_path_key(path): path for path in (tracked_files or churn)}
     fixes = fixes or []
     ai_signals = ai_signals or {}
     now = now or datetime.now(tz=UTC)
@@ -273,14 +339,15 @@ def build_ledger(
 
     for r in runs:
         for res in r.results:
+            file = _report_file(res.file, tracked_keys, churn_keys, repo_root)
             acc = accounts.get(res.test_id)
             if acc is None:
                 acc = TestAccount(
                     test_id=res.test_id,
                     name=res.name,
                     suite=res.suite,
-                    file=res.file,
-                    layer=classify_layer(res.test_id, res.file, cfg),
+                    file=file,
+                    layer=classify_layer(res.test_id, file, cfg),
                 )
                 accounts[res.test_id] = acc
             if res.outcome == Outcome.SKIPPED:
@@ -293,8 +360,8 @@ def build_ledger(
                 rerun_execs[res.test_id] += 1
             else:
                 first_attempt_s[res.test_id] += res.duration_s
-            if res.file:
-                file_members[res.file].add(res.test_id)
+            if file:
+                file_members[file].add(res.test_id)
 
     flakes = _detect_flakes(runs)
     rerun_minutes_by_test = _attribute_reruns(runs)

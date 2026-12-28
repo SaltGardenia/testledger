@@ -378,6 +378,67 @@ def test_retire_requires_min_cost_and_hold_otherwise():
     assert acc.verdict == Verdict.RETIRE
 
 
+@pytest.mark.parametrize(
+    "reported",
+    [
+        "test/a.js",
+        "./test/a.js",
+        "test\\a.js",
+        "/home/ci/repo/test/a.js",
+        "C:\\ci\\repo\\test\\a.js",
+    ],
+)
+def test_report_file_spellings_find_the_same_churn(cfg, reported):
+    churn = {"test/a.js": ChurnRecord(file="test/a.js", commits=3, lines_changed=100)}
+    run = make_run("r1", "sha1", 1, 5, {UNIT: P}, file=reported)
+    ledger = build_ledger([run], cfg, churn=churn, now=NOW)
+    acc = ledger.accounts[UNIT]
+    assert acc.file == "test/a.js" and acc.churn_lines == 100
+    assert _cost(acc, EntryKind.MAINTENANCE) == pytest.approx(187.5)  # 100 lines x 1.5 min x $75/h
+
+
+def test_longest_churn_suffix_wins_for_an_absolute_report_path(cfg):
+    churn = {
+        "a.js": ChurnRecord(file="a.js", commits=3, lines_changed=5),
+        "test/a.js": ChurnRecord(file="test/a.js", commits=3, lines_changed=100),
+    }
+    run = make_run("r1", "sha1", 1, 5, {UNIT: P}, file="/home/ci/repo/test/a.js")
+    ledger = build_ledger([run], cfg, churn=churn, now=NOW)
+    assert ledger.accounts[UNIT].file == "test/a.js" and ledger.accounts[UNIT].churn_lines == 100
+
+
+@pytest.mark.parametrize(
+    ("reported", "expected_file", "expected_lines"),
+    [
+        # A report made in another checkout of a monorepo still finds its own file.
+        ("/ci/repo/packages/x/test/a.js", "test/a.js", 100),
+        # A bare file name at the end of a foreign path names no tracked file here.
+        ("/usr/lib/node_modules/foo/index.js", "/usr/lib/node_modules/foo/index.js", 0),
+    ],
+)
+def test_absolute_report_path_is_resolved_through_the_tracked_files(
+    cfg, reported, expected_file, expected_lines
+):
+    churn = {
+        "test/a.js": ChurnRecord(file="test/a.js", commits=3, lines_changed=100),
+        "index.js": ChurnRecord(file="index.js", commits=2, lines_changed=10),
+    }
+    tracked = {"test/a.js", "index.js"}
+    run = make_run("r1", "sha1", 1, 5, {UNIT: P}, file=reported)
+    ledger = build_ledger([run], cfg, churn=churn, tracked_files=tracked, now=NOW)
+    acc = ledger.accounts[UNIT]
+    assert acc.file == expected_file and acc.churn_lines == expected_lines
+    assert _cost(acc, EntryKind.MAINTENANCE) == pytest.approx(expected_lines * 1.5 / 60 * 75)
+
+
+def test_file_under_the_repo_root_is_stored_relative(cfg, tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "test").mkdir(parents=True)
+    run = make_run("r1", "sha1", 1, 5, {UNIT: P}, file=str(repo / "test" / "a.js"))
+    ledger = build_ledger([run], cfg, repo_root=repo, now=NOW)
+    assert ledger.accounts[UNIT].file == "test/a.js"
+
+
 def test_demote_ui_test_that_is_far_costlier_per_catch_than_service_layer(cfg):
     svc = "com.acme.api.OrderServiceIT.creates_order"
     runs = [make_run("r1", "sha1", 1, 20, {svc: F, UI: F}, duration=1.0)]
