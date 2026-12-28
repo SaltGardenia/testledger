@@ -28,6 +28,7 @@ from testledger.config import Config
 from testledger.ingest import (
     collect_churn,
     collect_fix_commits,
+    collect_tracked_files,
     parse_allure_results,
     parse_cucumber_json,
     parse_junit_xml,
@@ -334,10 +335,12 @@ def analyze(
         raise typer.Exit(1)
 
     churn, fixes, ai_signals = {}, [], {}
+    tracked_files: set[str] = set()
     repo = cfg.sources.git_repo
     if repo and not skip_git:
         src = cfg.sources
         churn = collect_churn(repo, since, src.test_path_patterns)
+        tracked_files = collect_tracked_files(repo)
         fixes = collect_fix_commits(
             repo,
             since,
@@ -369,6 +372,7 @@ def analyze(
         codeowners=codeowners,
         now=now,
         repo_root=repo or None,
+        tracked_files=tracked_files,
     )
     bundle = build_reports(ledger, cfg)
     if narrative:

@@ -70,6 +70,20 @@ def _since_arg(since: datetime) -> str:
     return f"--since={since.isoformat(timespec='seconds')}"
 
 
+def collect_tracked_files(repo: str | Path) -> set[str]:
+    """Every path git tracks in ``repo``, relative to its root with '/' separators.
+
+    A report path from another checkout is matched by its longest suffix that is a
+    tracked file, so the file a report names can be resolved before its churn is looked
+    up: a file with no recent churn books nothing instead of borrowing a neighbour's.
+    """
+    repo = Path(repo)
+    if not git_available() or not (repo / ".git").exists():
+        return set()
+    out = _git(repo, "ls-files", "-z")
+    return {path for path in out.split("\0") if path}
+
+
 def collect_churn(
     repo: str | Path, since: datetime, test_patterns: Sequence[str] = DEFAULT_TEST_PATH_PATTERNS
 ) -> dict[str, ChurnRecord]:

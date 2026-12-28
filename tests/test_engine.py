@@ -407,6 +407,30 @@ def test_longest_churn_suffix_wins_for_an_absolute_report_path(cfg):
     assert ledger.accounts[UNIT].file == "test/a.js" and ledger.accounts[UNIT].churn_lines == 100
 
 
+@pytest.mark.parametrize(
+    ("reported", "expected_file", "expected_lines"),
+    [
+        # A report made in another checkout of a monorepo still finds its own file.
+        ("/ci/repo/packages/x/test/a.js", "test/a.js", 100),
+        # A bare file name at the end of a foreign path names no tracked file here.
+        ("/usr/lib/node_modules/foo/index.js", "/usr/lib/node_modules/foo/index.js", 0),
+    ],
+)
+def test_absolute_report_path_is_resolved_through_the_tracked_files(
+    cfg, reported, expected_file, expected_lines
+):
+    churn = {
+        "test/a.js": ChurnRecord(file="test/a.js", commits=3, lines_changed=100),
+        "index.js": ChurnRecord(file="index.js", commits=2, lines_changed=10),
+    }
+    tracked = {"test/a.js", "index.js"}
+    run = make_run("r1", "sha1", 1, 5, {UNIT: P}, file=reported)
+    ledger = build_ledger([run], cfg, churn=churn, tracked_files=tracked, now=NOW)
+    acc = ledger.accounts[UNIT]
+    assert acc.file == expected_file and acc.churn_lines == expected_lines
+    assert _cost(acc, EntryKind.MAINTENANCE) == pytest.approx(expected_lines * 1.5 / 60 * 75)
+
+
 def test_file_under_the_repo_root_is_stored_relative(cfg, tmp_path):
     repo = tmp_path / "repo"
     (repo / "test").mkdir(parents=True)

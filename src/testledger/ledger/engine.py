@@ -104,33 +104,35 @@ def _path_key(path: str) -> str:
     return os.path.normcase(path.replace("\\", "/")).replace("\\", "/")
 
 
-def _churn_path(path: str, churn_keys: dict[str, str]) -> str | None:
-    """The churn key naming this path, or None.
+def _suffix_match(path: str, known: dict[str, str]) -> str | None:
+    """The known path that is the longest suffix of ``path``, or None.
 
-    An absolute path is matched by its longest suffix that is a known churn key, so a
-    report made in another checkout (``/home/ci/repo/test/a.js``) still finds the file.
+    Bare file names are not considered: ``index.js`` at the end of
+    ``/usr/lib/node_modules/foo/index.js`` says nothing about which ``index.js`` the
+    report meant, and guessing it would split that file's churn over unrelated tests.
     """
-    exact = churn_keys.get(_path_key(path))
-    if exact is not None:
-        return exact
-    if not (path.startswith("/") or (len(path) > 2 and path[1] == ":" and path[2] == "/")):
-        return None
     segments = path.split("/")
-    for i in range(len(segments)):
+    for i in range(len(segments) - 1):
         suffix = _path_key("/".join(segments[i:]))
-        if suffix in churn_keys:
-            return churn_keys[suffix]
+        if suffix in known:
+            return known[suffix]
     return None
 
 
-def _report_file(path: str | None, churn_keys: dict[str, str], repo_root: str | Path | None) -> str | None:
+def _report_file(
+    path: str | None,
+    tracked_keys: dict[str, str],
+    churn_keys: dict[str, str],
+    repo_root: str | Path | None,
+) -> str | None:
     """The repo-relative, '/' separated spelling of a report's file.
 
     Mocha writes absolute paths and Cucumber on Windows writes backslashes; both used to
     miss the churn lookup and book no maintenance. Paths under the repo root are made
-    relative, then an absolute path falls back to the longest churn key it ends with, which
-    also handles reports made on another machine. Anything else keeps its normalised
-    spelling instead of being guessed.
+    relative, then an absolute path resolves to the longest suffix git tracks, which also
+    handles reports made on another machine. The churn is looked up only for the file that
+    resolved, so a resolved file with no churn books nothing instead of falling back to a
+    shorter name that belongs to another file.
     """
     if not path:
         return path
@@ -145,7 +147,13 @@ def _report_file(path: str | None, churn_keys: dict[str, str], repo_root: str | 
                 return None
             if p_cmp.startswith(root_cmp + "/"):
                 p = p[len(root) + 1 :]
-    return _churn_path(p, churn_keys) or p
+    key = _path_key(p)
+    file = tracked_keys.get(key)
+    if file is None and (p.startswith("/") or (len(p) > 2 and p[1] == ":" and p[2] == "/")):
+        file = _suffix_match(p, tracked_keys)
+    if file is None:
+        file = p
+    return churn_keys.get(_path_key(file), file)
 
 
 RunKey = tuple[str, str | None]
@@ -309,9 +317,13 @@ def build_ledger(
     codeowners: CodeOwners | None = None,
     now: datetime | None = None,
     repo_root: str | Path | None = None,
+    tracked_files: set[str] | None = None,
 ) -> Ledger:
     churn = churn or {}
     churn_keys = {_path_key(key): key for key in churn}
+    # The tracked files decide which file a report path names; churn only decides what
+    # that file costs. Without a git scan, the files that have churn are what we know of.
+    tracked_keys = {_path_key(path): path for path in (tracked_files or churn)}
     fixes = fixes or []
     ai_signals = ai_signals or {}
     now = now or datetime.now(tz=UTC)
@@ -327,7 +339,7 @@ def build_ledger(
 
     for r in runs:
         for res in r.results:
-            file = _report_file(res.file, churn_keys, repo_root)
+            file = _report_file(res.file, tracked_keys, churn_keys, repo_root)
             acc = accounts.get(res.test_id)
             if acc is None:
                 acc = TestAccount(
