@@ -128,6 +128,14 @@ def test_cucumber_outline_rows_sharing_an_id_become_separate_tests(fixtures):
     assert run.results[2].message == "expected 11"
 
 
+def test_cucumber_repeat_ids_are_counted_across_the_whole_report(fixtures):
+    run = parse_cucumber_json(fixtures / "cucumber/duplicate-features.json")
+    assert [(r.test_id, r.file, r.duration_s) for r in run.results] == [
+        ("checkout;pay-with-card", "features/web/checkout.feature", 1.0),
+        ("checkout;pay-with-card#2", "features/mobile/checkout.feature", 2.0),
+    ]
+
+
 ALLURE = "allure/allure-results"
 T0 = 1790000000000  # epoch ms used by the fixture's start/stop times
 LOCKED = "com.acme.ui.LoginTest.locked_account"
