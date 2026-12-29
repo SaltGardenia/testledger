@@ -130,10 +130,18 @@ def test_cucumber_outline_rows_sharing_an_id_become_separate_tests(fixtures):
 
 def test_cucumber_repeat_ids_are_counted_across_the_whole_report(fixtures):
     run = parse_cucumber_json(fixtures / "cucumber/duplicate-features.json")
+    # Numbering follows the file, so mobile sorts before web whichever order
+    # the report lists them in.
     assert [(r.test_id, r.file, r.duration_s) for r in run.results] == [
-        ("checkout;pay-with-card", "features/web/checkout.feature", 1.0),
-        ("checkout;pay-with-card#2", "features/mobile/checkout.feature", 2.0),
+        ("checkout;pay-with-card", "features/mobile/checkout.feature", 2.0),
+        ("checkout;pay-with-card#2", "features/web/checkout.feature", 1.0),
     ]
+
+
+def test_cucumber_repeat_ids_do_not_depend_on_the_order_of_the_report(fixtures):
+    forward = parse_cucumber_json(fixtures / "cucumber/duplicate-features.json")
+    reversed_ = parse_cucumber_json(fixtures / "cucumber/duplicate-features-reversed.json")
+    assert [(r.test_id, r.file) for r in forward.results] == [(r.test_id, r.file) for r in reversed_.results]
 
 
 ALLURE = "allure/allure-results"

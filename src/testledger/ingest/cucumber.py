@@ -43,7 +43,11 @@ def parse_cucumber_json(
             scenarios.append((feature_name, uri, element, scenario_id))
 
     # Two feature files can carry the same feature name, so the count has to
-    # span the whole report, not one feature at a time.
+    # span the whole report, not one feature at a time. cucumber-js under
+    # --parallel writes a feature's rows in whatever order the workers finish,
+    # so the numbering comes from the file and line: a row keeps its suffix
+    # from one run to the next.
+    scenarios.sort(key=lambda scenario: (scenario[1] or "", scenario[2].get("line") or 0))
     repeats = Counter(scenario_id for *_, scenario_id in scenarios)
     seen: Counter[str] = Counter()
 
